@@ -14,6 +14,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of every listed orphan's `memory_bytes`.
 
 ### Changed
+- **README leads with the problem and the one-line fix.** It now covers why
+  orphans happen, the `exec` alias, install, and a first cleanup. The detection
+  internals moved to `docs/how-it-works.md`; configuration, every command, and the
+  safety list moved to `docs/reference.md`. Less common install paths are
+  collapsed.
 - **The published crate no longer includes `.claude/`, `.github/` or
   `docs/notes/`.** They are repo tooling and working notes; the crate builds
   without them.

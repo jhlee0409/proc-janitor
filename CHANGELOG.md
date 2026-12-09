@@ -14,6 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of every listed orphan's `memory_bytes`.
 
 ### Changed
+- **The published crate no longer includes `.claude/`, `.github/` or
+  `docs/notes/`.** They are repo tooling and working notes; the crate builds
+  without them.
 - **The Homebrew formula is no longer pushed from the release workflow.** That job
   cloned the tap and committed, which needs a cross-repo token
   (`HOMEBREW_TAP_TOKEN`). The token expired and the job failed with "Invalid

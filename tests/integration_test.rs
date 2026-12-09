@@ -5,11 +5,7 @@ use tempfile::TempDir;
 extern crate libc;
 
 fn binary_path() -> PathBuf {
-    let mut path = std::env::current_exe().unwrap();
-    path.pop(); // Remove test binary name
-    path.pop(); // Remove deps
-    path.push("proc-janitor");
-    path
+    PathBuf::from(env!("CARGO_BIN_EXE_proc-janitor"))
 }
 
 /// A private `$HOME` for a single test.

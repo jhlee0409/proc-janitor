@@ -23,10 +23,7 @@ fn detect_container_environment() -> bool {
         }
     }
     // Check for container environment variables
-    if std::env::var("KUBERNETES_SERVICE_HOST").is_ok() {
-        return true;
-    }
-    false
+    std::env::var("KUBERNETES_SERVICE_HOST").is_ok()
 }
 
 /// Guard destructive operations against running inside a container.

@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- **`serde_json` 1.0.149 → 1.0.157** for RUSTSEC-2026-0649, -0650 and -0659,
+  which failed the `cargo audit` gate. Lockfile only; its MSRV (1.71) is below
+  ours.
+
 ### Added
 - **`scan` reports the memory the orphans hold.** The header now reads
   `Found 2 orphaned process(es) holding 17.4 MB:` and the closing hint points at

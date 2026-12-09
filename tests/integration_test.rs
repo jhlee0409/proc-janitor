@@ -5,11 +5,7 @@ use tempfile::TempDir;
 extern crate libc;
 
 fn binary_path() -> PathBuf {
-    let mut path = std::env::current_exe().unwrap();
-    path.pop(); // Remove test binary name
-    path.pop(); // Remove deps
-    path.push("proc-janitor");
-    path
+    PathBuf::from(env!("CARGO_BIN_EXE_proc-janitor"))
 }
 
 /// A private `$HOME` for a single test.
@@ -109,6 +105,17 @@ fn test_scan_json_output() {
             assert!(
                 result.get("orphan_count").is_some(),
                 "JSON should have 'orphan_count' field"
+            );
+            let listed: u64 = result["orphans"]
+                .as_array()
+                .expect("'orphans' should be an array")
+                .iter()
+                .map(|o| o["memory_bytes"].as_u64().unwrap())
+                .sum();
+            assert_eq!(
+                result["total_memory_bytes"].as_u64(),
+                Some(listed),
+                "'total_memory_bytes' should be the sum of every listed orphan's memory"
             );
         }
     }

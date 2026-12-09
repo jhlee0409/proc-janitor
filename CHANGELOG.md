@@ -7,7 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- **`serde_json` 1.0.149 → 1.0.157** for RUSTSEC-2026-0649, -0650 and -0659,
+  which failed the `cargo audit` gate. Lockfile only; its MSRV (1.71) is below
+  ours.
+
+### Added
+- **`scan` reports the memory the orphans hold.** The header now reads
+  `Found 2 orphaned process(es) holding 17.4 MB:` and the closing hint points at
+  `clean --dry-run` before `clean`. `--json` gains `total_memory_bytes`, the sum
+  of every listed orphan's `memory_bytes`.
+
 ### Changed
+- **README leads with the problem and the one-line fix.** It now covers why
+  orphans happen, the `exec` alias, install, and a first cleanup. The detection
+  internals moved to `docs/how-it-works.md`; configuration, every command, and the
+  safety list moved to `docs/reference.md`. Less common install paths are
+  collapsed.
+- **The published crate no longer includes `.claude/`, `.github/` or
+  `docs/notes/`.** They are repo tooling and working notes; the crate builds
+  without them.
 - **The Homebrew formula is no longer pushed from the release workflow.** That job
   cloned the tap and committed, which needs a cross-repo token
   (`HOMEBREW_TAP_TOKEN`). The token expired and the job failed with "Invalid

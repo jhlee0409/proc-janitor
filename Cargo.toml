@@ -18,6 +18,8 @@ homepage = "https://github.com/jhlee0409/proc-janitor"
 readme = "README.md"
 keywords = ["process", "daemon", "cleanup", "orphan", "macos"]
 categories = ["command-line-utilities", "os"]
+# Repo tooling and internal notes; the crate needs none of them to build.
+exclude = [".claude/", ".github/", "docs/notes/"]
 
 [dependencies]
 # CLI

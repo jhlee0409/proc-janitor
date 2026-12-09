@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **`scan` reports the memory the orphans hold.** The header now reads
+  `Found 2 orphaned process(es) holding 17.4 MB:` and the closing hint points at
+  `clean --dry-run` before `clean`. `--json` gains `total_memory_bytes`, the sum
+  of every listed orphan's `memory_bytes`.
+
 ### Changed
 - **The Homebrew formula is no longer pushed from the release workflow.** That job
   cloned the tap and committed, which needs a cross-repo token

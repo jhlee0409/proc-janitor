@@ -153,6 +153,8 @@ pub struct OrphanProcess {
 pub struct ScanResult {
     pub orphans: Vec<OrphanProcess>,
     pub orphan_count: usize,
+    /// Combined RSS of every orphan found: the memory `clean` would free.
+    pub total_memory_bytes: u64,
     pub targets_configured: bool,
 }
 
@@ -462,10 +464,12 @@ pub fn scan_with_scanner(scanner: &mut Scanner) -> Result<ScanResult> {
     let targets_configured = !scanner.target_patterns.is_empty();
     let orphans = scanner.scan()?;
     let orphan_count = orphans.len();
+    let total_memory_bytes = orphans.iter().map(|o| o.memory_bytes).sum();
 
     Ok(ScanResult {
         orphans,
         orphan_count,
+        total_memory_bytes,
         targets_configured,
     })
 }

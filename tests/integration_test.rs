@@ -106,6 +106,17 @@ fn test_scan_json_output() {
                 result.get("orphan_count").is_some(),
                 "JSON should have 'orphan_count' field"
             );
+            let listed: u64 = result["orphans"]
+                .as_array()
+                .expect("'orphans' should be an array")
+                .iter()
+                .map(|o| o["memory_bytes"].as_u64().unwrap())
+                .sum();
+            assert_eq!(
+                result["total_memory_bytes"].as_u64(),
+                Some(listed),
+                "'total_memory_bytes' should be the sum of every listed orphan's memory"
+            );
         }
     }
 }

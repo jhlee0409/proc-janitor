@@ -91,7 +91,19 @@ fn run() -> Result<Option<i32>> {
                         println!("{}", orphan.pid);
                     }
                 } else {
-                    println!("Found {} orphaned process(es):", result.orphan_count);
+                    let total = format_bytes(result.total_memory_bytes);
+                    if use_color() {
+                        println!(
+                            "Found {} orphaned process(es) holding {}:",
+                            result.orphan_count,
+                            total.bold()
+                        );
+                    } else {
+                        println!(
+                            "Found {} orphaned process(es) holding {total}:",
+                            result.orphan_count
+                        );
+                    }
                     for orphan in &result.orphans {
                         let mem = format_bytes(orphan.memory_bytes);
                         let uptime = format_duration(orphan.uptime_seconds);
@@ -105,13 +117,13 @@ fn run() -> Result<Option<i32>> {
                             crate::util::sanitize_for_display(&orphan.cmdline)
                         );
                     }
+                    let hint = format!(
+                        "Run 'proc-janitor clean --dry-run' to preview, then 'proc-janitor clean' to free {total}."
+                    );
                     if use_color() {
-                        println!(
-                            "\n{}",
-                            "Use 'proc-janitor clean' to kill these processes.".yellow()
-                        );
+                        println!("\n{}", hint.yellow());
                     } else {
-                        println!("\nUse 'proc-janitor clean' to kill these processes.");
+                        println!("\n{hint}");
                     }
                 }
             };

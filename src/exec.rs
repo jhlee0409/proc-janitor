@@ -24,9 +24,12 @@
 //! delivery latency after the watched process exits is ~0.22 ms. There is no
 //! polling and no process-table scanning in this path.
 //!
-//! Known limitation: a descendant that calls `setsid()` and re-parents itself
-//! away from the tree is no longer reachable from the child's PID, so it will not
-//! be terminated. That is the case the pattern-matching daemon exists to cover.
+//! Known limitation: the tree is found by following parent PIDs, so a descendant
+//! whose own parent exited *before* termination starts (a double-forked daemon)
+//! has already been re-parented and is not terminated. `setsid()` alone does not
+//! hide a process. That is the case the pattern-matching daemon exists to cover.
+//! Likewise, when the command exits first its descendants are left alone, even if it
+//! was the closing terminal's SIGHUP that ended it.
 
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
@@ -57,10 +60,10 @@ pub fn run(command: &[String], sigterm_timeout: u64) -> Result<i32> {
     // which case we were re-parented to init and there is nothing left to watch.
     let parent_already_gone = parent.as_raw() <= 1 || getppid().as_raw() != parent.as_raw();
     if parent_already_gone {
-        eprintln!(
-            "proc-janitor exec: no live parent to watch (PPID is {}); running the command without a death link.",
+        notify(format_args!(
+            "no live parent to watch (PPID is {}); running the command without a death link.",
             getppid().as_raw()
-        );
+        ));
     }
 
     let mut child = spawn_child(program, args)?;
@@ -75,12 +78,10 @@ pub fn run(command: &[String], sigterm_timeout: u64) -> Result<i32> {
     match watch.wait_for_first_exit(parent, &mut child)? {
         Exited::Child => wait_for_child(&mut child),
         Exited::Parent => {
-            eprintln!(
-                "proc-janitor exec: parent {} exited; terminating '{}' (PID {}).",
+            notify(format_args!(
+                "parent {} exited; terminating '{program}' (PID {child_pid}).",
                 parent.as_raw(),
-                program,
-                child_pid
-            );
+            ));
             tracing::info!(
                 parent = parent.as_raw(),
                 child = child_pid,
@@ -96,9 +97,9 @@ pub fn run(command: &[String], sigterm_timeout: u64) -> Result<i32> {
             // exists to prevent. Ctrl-C is unaffected either way: the child is
             // deliberately in the same process group, so the terminal already
             // signals both.
-            eprintln!(
-                "proc-janitor exec: received {received:?}; terminating '{program}' (PID {child_pid}).",
-            );
+            notify(format_args!(
+                "received {received:?}; terminating '{program}' (PID {child_pid})."
+            ));
             tracing::info!(
                 signal = ?received,
                 child = child_pid,
@@ -112,12 +113,25 @@ pub fn run(command: &[String], sigterm_timeout: u64) -> Result<i32> {
 }
 
 /// Signals that must take the supervised command down with us.
-const FORWARDED_SIGNALS: [Signal; 2] = [Signal::SIGINT, Signal::SIGTERM];
+///
+/// SIGHUP is what a closing terminal sends to its foreground process group, this
+/// process included. Left at its default action it would end this process before
+/// the parent's exit could be handled.
+const FORWARDED_SIGNALS: [Signal; 3] = [Signal::SIGINT, Signal::SIGTERM, Signal::SIGHUP];
+
+/// Tell the user why the command is being terminated, if anyone can still see it.
+///
+/// Not `eprintln!`: that panics when stderr cannot be written, and here the
+/// terminal behind it has often just gone away. The command would be left running.
+fn notify(message: std::fmt::Arguments) {
+    use std::io::Write;
+    let _ = writeln!(std::io::stderr(), "proc-janitor exec: {message}");
+}
 
 /// Spawn the command.
 ///
 /// No signal work is needed in the child: this process *catches*
-/// `SIGINT`/`SIGTERM` rather than ignoring them, and POSIX resets caught signals
+/// [`FORWARDED_SIGNALS`] rather than ignoring them, and POSIX resets caught signals
 /// to their default action across `exec` — only `SIG_IGN` would have been
 /// inherited. So the command keeps normal signal behaviour for free, with no
 /// `pre_exec` hook and no `unsafe`.
@@ -153,9 +167,21 @@ fn wait_for_child(child: &mut Child) -> Result<i32> {
     Ok(1)
 }
 
-/// Terminate the child and every descendant still reachable from it, SIGTERM
-/// first and SIGKILL after `sigterm_timeout` seconds. Returns the signal that
-/// ended the child.
+/// A process in the command's tree, pinned to its `start_time` so that a recycled
+/// PID is never mistaken for it.
+#[derive(Clone, Copy)]
+struct Target {
+    pid: u32,
+    start_time: u64,
+}
+
+/// Terminate the child and every descendant reachable from it, SIGTERM first and
+/// SIGKILL after `sigterm_timeout` seconds. Returns the signal that ended the
+/// child.
+///
+/// The tree is recorded up front and followed until all of it is gone, not just
+/// the child. Once the child exits, a descendant that ignored SIGTERM is
+/// re-parented to init and no walk from the child's PID can find it again.
 ///
 /// The child deliberately stays in this process's process group: putting it in
 /// its own group would take it out of the terminal's foreground group, and an
@@ -163,20 +189,46 @@ fn wait_for_child(child: &mut Child) -> Result<i32> {
 /// moment it read from the terminal. The tree is therefore walked explicitly
 /// through the existing descendant collection instead of using `killpg`.
 fn terminate_tree(child: &mut Child, sigterm_timeout: u64) -> Signal {
-    let child_pid = child.id();
-    signal_tree(child_pid, Signal::SIGTERM);
+    // One `System` for the whole cleanup. On Linux a `start_time` includes the boot
+    // time that the `System` read when it was created, so comparing across two of
+    // them would lose every target if the clock were stepped in between.
+    let mut sys = crate::util::process_snapshot();
+    let mut targets = collect_tree(&sys, &[child.id()]);
+    signal_targets(&mut sys, &targets, Signal::SIGTERM);
 
     let deadline = Instant::now() + Duration::from_secs(sigterm_timeout);
-    while Instant::now() < deadline {
-        match child.try_wait() {
-            Ok(Some(_)) => return Signal::SIGTERM,
-            Ok(None) => std::thread::sleep(TERMINATE_POLL_INTERVAL),
-            // Already reaped or unwaitable: nothing more to do.
-            Err(_) => return Signal::SIGTERM,
+    let mut child_exited = false;
+    loop {
+        // An error means already reaped or unwaitable: nothing left to wait for.
+        child_exited = child_exited || !matches!(child.try_wait(), Ok(None));
+        // `All`, because sysinfo only drops dead processes on a full refresh.
+        sys.refresh_processes_specifics(
+            sysinfo::ProcessesToUpdate::All,
+            sysinfo::ProcessRefreshKind::new(),
+        );
+        let mut roots = still_running(&sys, &targets);
+        if !child_exited {
+            // Unreaped, so its PID cannot have been recycled.
+            roots.push(child.id());
         }
+        if roots.is_empty() {
+            return Signal::SIGTERM;
+        }
+        // Walk from each survivor, to include whatever it has forked since.
+        targets = collect_tree(&sys, &roots);
+        if Instant::now() >= deadline {
+            break;
+        }
+        std::thread::sleep(TERMINATE_POLL_INTERVAL);
     }
 
-    signal_tree(child_pid, Signal::SIGKILL);
+    signal_targets(&mut sys, &targets, Signal::SIGKILL);
+    if child_exited {
+        return Signal::SIGTERM;
+    }
+    // Directly as well, so that a gap in the process table cannot make the wait
+    // below block forever.
+    let _ = child.kill();
     let _ = child.wait();
     Signal::SIGKILL
 }
@@ -184,39 +236,58 @@ fn terminate_tree(child: &mut Child, sigterm_timeout: u64) -> Signal {
 /// System-critical PIDs that must never be signalled.
 const RESERVED_PIDS: [u32; 3] = [0, 1, 2];
 
-/// Send `signal` to `root` and all of its descendants, deepest first.
+/// `roots` and all of their descendants, deepest first, with the identities they
+/// have in `sys`. Never includes a reserved PID or this process.
 ///
-/// Each PID is re-verified against the `start_time` recorded in the snapshot the
-/// tree was derived from, immediately before it is signalled. Skipping that
-/// check would reintroduce the PID-reuse hazard every other kill path in this
-/// crate guards against: a descendant can exit between the snapshot and the
-/// signal, and its PID can be handed to an unrelated process in between.
+/// Children come before their parents so that a supervisor in the middle of the
+/// tree cannot notice a dead child and restart it.
+fn collect_tree(sys: &sysinfo::System, roots: &[u32]) -> Vec<Target> {
+    let self_pid = std::process::id();
+    let mut pids = crate::util::find_descendant_pids(sys, roots);
+    // `find_descendant_pids` returns parents before children; reverse it.
+    pids.reverse();
+    pids.into_iter()
+        .filter(|pid| !RESERVED_PIDS.contains(pid) && *pid <= i32::MAX as u32 && *pid != self_pid)
+        .filter_map(|pid| {
+            sys.process(sysinfo::Pid::from_u32(pid))
+                .map(|process| Target {
+                    pid,
+                    start_time: process.start_time(),
+                })
+        })
+        .collect()
+}
+
+/// The PIDs of the targets still running in `sys`. Leaves out one that is only
+/// waiting to be reaped and one whose PID now belongs to another process.
+fn still_running(sys: &sysinfo::System, targets: &[Target]) -> Vec<u32> {
+    targets
+        .iter()
+        .filter(|target| {
+            sys.process(sysinfo::Pid::from_u32(target.pid))
+                .is_some_and(|process| {
+                    process.start_time() == target.start_time
+                        && process.status() != sysinfo::ProcessStatus::Zombie
+                })
+        })
+        .map(|target| target.pid)
+        .collect()
+}
+
+/// Send `signal` to each target.
+///
+/// Each PID is re-verified against its recorded `start_time` immediately before
+/// it is signalled. Skipping that check would reintroduce the PID-reuse hazard
+/// every other kill path in this crate guards against: a descendant can exit
+/// between the snapshot and the signal, and its PID can be handed to an unrelated
+/// process in between.
 ///
 /// A sub-microsecond window remains between the verification and the `kill`
 /// itself; that is inherent to signalling by PID on Unix and is the same
 /// exposure as [`crate::kill::kill_process_with_sys`].
-///
-/// Children are signalled before their parents so a supervisor in the middle of
-/// the tree cannot notice a dead child and restart it.
-fn signal_tree(root: u32, signal: Signal) {
-    let mut sys = crate::util::process_snapshot();
-    let mut pids = crate::util::find_descendant_pids(&sys, &[root]);
-    // `find_descendant_pids` returns parents before children; reverse it.
-    pids.reverse();
-
-    let self_pid = std::process::id();
-    // Capture identities from the same snapshot that produced the tree.
-    let targets: Vec<(u32, u64)> = pids
-        .into_iter()
-        .filter(|pid| !RESERVED_PIDS.contains(pid) && *pid <= i32::MAX as u32 && *pid != self_pid)
-        .filter_map(|pid| {
-            sys.process(sysinfo::Pid::from_u32(pid))
-                .map(|process| (pid, process.start_time()))
-        })
-        .collect();
-
-    for (pid, start_time) in targets {
-        if !crate::kill::verify_process_identity_with_sys(&mut sys, pid, start_time) {
+fn signal_targets(sys: &mut sysinfo::System, targets: &[Target], signal: Signal) {
+    for &Target { pid, start_time } in targets {
+        if !crate::kill::verify_process_identity_with_sys(sys, pid, start_time) {
             tracing::warn!(
                 pid,
                 "not signalling: process identity changed since the snapshot (PID reuse)"
@@ -231,7 +302,7 @@ fn signal_tree(root: u32, signal: Signal) {
 struct ParentWatch {
     #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd"))]
     kq: nix::sys::event::Kqueue,
-    /// Keeps the `SIGINT`/`SIGTERM` handler registrations alive for as long as
+    /// Keeps the [`FORWARDED_SIGNALS`] handler registrations alive for as long as
     /// the watch exists. Dropping them would restore the default action and this
     /// process would die on delivery, orphaning the command.
     #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd"))]
@@ -275,7 +346,7 @@ mod kqueue_watch {
     }
 
     impl ParentWatch {
-        /// Register `NOTE_EXIT` for the parent, and take over `SIGINT`/`SIGTERM`.
+        /// Register `NOTE_EXIT` for the parent, and take over [`super::FORWARDED_SIGNALS`].
         ///
         /// Verified unprivileged on macOS 25.6, including PIDs owned by root or
         /// another user, and for processes this one did not spawn.
@@ -455,42 +526,38 @@ mod tests {
     }
 
     #[test]
-    fn test_signal_tree_never_touches_reserved_pids_or_self() {
-        // `signal_tree` walks a snapshot and signals by PID, so the two ways it
-        // could do catastrophic damage are signalling init or signalling the
-        // process that is doing the signalling. Neither may happen even when it
-        // is asked to start from exactly those PIDs.
-        //
-        // SIGCONT is used as the probe: harmless to any process that might
-        // legitimately be in the tree, while still exercising the full walk,
-        // filter and identity-verification path.
-        signal_tree(0, Signal::SIGCONT);
-        signal_tree(1, Signal::SIGCONT);
-        signal_tree(2, Signal::SIGCONT);
-        signal_tree(std::process::id(), Signal::SIGCONT);
-
-        // Still running: nothing above signalled this process or init.
-        assert!(crate::kill::process_exists(std::process::id()));
+    fn test_collect_tree_never_includes_reserved_pids_or_self() {
+        // The two ways a tree walk could do catastrophic damage are targeting
+        // init and targeting the process doing the signalling. Neither may be
+        // collected even when the walk starts from exactly those PIDs.
+        let sys = crate::util::process_snapshot();
+        let self_pid = std::process::id();
+        let targets = collect_tree(&sys, &[0, 1, 2, self_pid]);
+        assert!(!targets.is_empty(), "the walk from init found nothing");
+        assert!(targets
+            .iter()
+            .all(|target| !RESERVED_PIDS.contains(&target.pid) && target.pid != self_pid));
     }
 
     #[test]
-    fn test_signal_tree_skips_pids_whose_identity_changed() {
-        // The PID-reuse guard: a PID captured in the snapshot must not be
-        // signalled if the process behind it is no longer the same one. Verify
-        // the primitive `signal_tree` relies on, against a PID that has exited.
-        let mut child = Command::new("sh")
-            .arg("-c")
-            .arg("exit 0")
-            .spawn()
-            .expect("failed to spawn probe");
-        let pid = child.id();
-        let _ = child.wait();
-
+    fn test_recycled_pid_is_neither_followed_nor_signalled() {
+        // A live process whose start_time differs from the recorded one stands in
+        // for an unrelated process that was handed a dead descendant's PID.
+        let mut bystander = Command::new("sleep").arg("30").spawn().unwrap();
         let mut sys = crate::util::process_snapshot();
-        assert!(
-            !crate::kill::verify_process_identity_with_sys(&mut sys, pid, 1),
-            "an exited PID must never verify, otherwise signal_tree could hit its reuse"
-        );
+        let mut targets = collect_tree(&sys, &[bystander.id()]);
+        assert_eq!(targets.len(), 1);
+        targets[0].start_time -= 1;
+
+        signal_targets(&mut sys, &targets, Signal::SIGKILL);
+        std::thread::sleep(Duration::from_millis(200));
+        let untouched = matches!(bystander.try_wait(), Ok(None));
+        let followed = still_running(&sys, &targets);
+
+        let _ = bystander.kill();
+        let _ = bystander.wait();
+        assert!(untouched, "signalled a process with a different identity");
+        assert!(followed.is_empty(), "kept following a recycled PID");
     }
 
     #[test]

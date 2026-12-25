@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.3] - 2026-12-25
+
 ### Fixed
 - **`exec` now survives the terminal closing long enough to clean up.** A closing
   terminal sends SIGHUP to `exec` too, which killed it, and its message to the vanished

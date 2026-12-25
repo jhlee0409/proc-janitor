@@ -113,12 +113,28 @@ orphan it exists to prevent would be left behind. Ctrl-C is unaffected: the chil
 stays in the terminal's process group, so the terminal signals both, and the
 command keeps its normal signal dispositions.
 
-**Limitations.** A descendant that calls `setsid()` re-parents itself out of the
-tree and can no longer be reached from the command's PID — that is the case the
-pattern-matching daemon exists to cover, so the two are complementary. Signals
-are sent per PID with the same `start_time` identity verification the daemon
+Every process found in the tree gets SIGTERM. Those still running after
+`--sigterm-timeout` get SIGKILL, even if the command itself has already exited.
+Signals are sent per PID with the same `start_time` identity verification the daemon
 uses, so a PID recycled between the process-tree snapshot and the signal is
 skipped rather than killed.
+
+### Limitations of `exec`
+
+- **Double-forked processes survive.** `exec` finds the tree by following parent
+  PIDs. A process whose own parent exited before termination started has already been
+  re-parented to init (or launchd), so the walk cannot reach it. `setsid()` alone does
+  not hide a process, because it leaves the parent PID unchanged.
+- **Nothing is cleaned up when the command exits on its own.** A background process
+  it leaves behind keeps running, as it would without `exec`.
+- **A closing terminal can end the command first.** It sends SIGHUP to the command as
+  well as to `exec`. A command that takes a moment to shut down is cleaned up with
+  everything under it. One that dies at once leaves its children re-parented before
+  `exec` can find them, so a child that ignores SIGHUP survives.
+- **A process started during the shutdown can be missed**, if the process that started
+  it exits before `exec` next looks (every 100 ms).
+
+The pattern-matching daemon can clean up all of these, if the process matches a target.
 
 ## Architecture
 

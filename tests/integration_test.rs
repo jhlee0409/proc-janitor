@@ -561,6 +561,25 @@ fn marker_count(marker: &str) -> usize {
         .count()
 }
 
+/// Wait until at least `count` processes match `marker`, then a little longer so the
+/// last of them can install its traps.
+///
+/// Not a fixed sleep: macOS can hold the first launch of a freshly built binary for
+/// more than a second. A test that ends the terminal before `exec` is watching it
+/// checks nothing. `exec` and the shell that starts it carry the marker in their own
+/// command lines, so `count` has to include them.
+fn wait_until_started(marker: &str, count: usize) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while marker_count(marker) < count {
+        if std::time::Instant::now() >= deadline {
+            kill_marker(marker);
+            panic!("the supervised command never started");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(400));
+}
+
 fn kill_marker(marker: &str) {
     let out = Command::new("pgrep")
         .args(["-f", marker])
@@ -606,11 +625,8 @@ fn test_exec_kills_command_when_parent_dies() {
         .spawn()
         .expect("Failed to spawn the intermediate shell");
 
-    std::thread::sleep(std::time::Duration::from_millis(1200));
-    assert!(
-        marker_count(&marker) > 0,
-        "the supervised command never started"
-    );
+    // The intermediate shell, `exec`, and the command.
+    wait_until_started(&marker, 3);
 
     // Terminal vanishes.
     unsafe {
@@ -658,11 +674,8 @@ fn test_exec_kills_command_when_signalled_itself() {
         .spawn()
         .expect("Failed to spawn the intermediate shell");
 
-    std::thread::sleep(std::time::Duration::from_millis(1200));
-    assert!(
-        marker_count(&marker) > 0,
-        "the supervised command never started"
-    );
+    // The intermediate shell, `exec`, and the command.
+    wait_until_started(&marker, 3);
 
     // Find the wrapper: the only child of the intermediate shell.
     let pgrep = Command::new("pgrep")
@@ -704,6 +717,206 @@ fn test_exec_kills_command_when_signalled_itself() {
         remaining, 0,
         "the command survived a SIGTERM aimed at `proc-janitor exec` itself: \
          {remaining} process(es) still matching {marker}"
+    );
+}
+
+/// Run `script` under `exec --sigterm-timeout <timeout>`, SIGKILL the shell that
+/// stands in for the terminal, and return how many processes matching `marker` are
+/// left once they are all gone or 10 s have passed.
+fn survivors_after_parent_death(script: &str, marker: &str, timeout: u32) -> usize {
+    let home = sandbox();
+    let mut intermediate = Command::new("sh")
+        .arg("-c")
+        .arg(format!(
+            "{} exec --sigterm-timeout {timeout} -- sh -c '{script}' ; :",
+            binary_path().display()
+        ))
+        .env("HOME", home.path())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("Failed to spawn the intermediate shell");
+
+    // The shell, `exec`, the command, and its descendant.
+    wait_until_started(marker, 4);
+    unsafe {
+        libc::kill(intermediate.id() as i32, libc::SIGKILL);
+    }
+    let _ = intermediate.wait();
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut remaining = marker_count(marker);
+    while remaining > 0 && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        remaining = marker_count(marker);
+    }
+    kill_marker(marker);
+    remaining
+}
+
+/// The command exiting on SIGTERM must not end the cleanup: a descendant that
+/// ignores SIGTERM is still owed the SIGKILL that `--sigterm-timeout` promises.
+///
+/// `exec` used to return as soon as the command itself was gone, so this
+/// descendant was re-parented to init and kept running.
+#[test]
+fn test_exec_kills_descendant_that_ignores_sigterm() {
+    let marker = format!("pjexec_stubborn_{}", std::process::id());
+    let script = format!(r#"sh -c "trap \"\" TERM; while :; do sleep 1; done; : {marker}" & wait"#);
+    let remaining = survivors_after_parent_death(&script, &marker, 1);
+    assert_eq!(
+        remaining, 0,
+        "a descendant that ignores SIGTERM outlived the command: \
+         {remaining} process(es) still matching {marker}"
+    );
+}
+
+/// The other half of that promise: a descendant that is shutting down cleanly gets
+/// the whole timeout, even though the command itself is already gone.
+#[test]
+fn test_exec_lets_descendant_finish_shutting_down() {
+    let marker = format!("pjexec_graceful_{}", std::process::id());
+    let dir = sandbox();
+    let done = dir.path().join("shutdown-complete");
+    let script = format!(
+        r#"sh -c "trap \"sleep 1; : > {}; exit\" TERM; while :; do sleep 0.1; done; : {marker}" & wait"#,
+        done.display()
+    );
+    let remaining = survivors_after_parent_death(&script, &marker, 8);
+    assert_eq!(remaining, 0, "the descendant never exited");
+    assert!(
+        done.exists(),
+        "the descendant was killed before its SIGTERM handler finished"
+    );
+}
+
+/// How a real terminal goes away.
+enum TerminalEnd {
+    /// The shell dies; the terminal follows because it was the session leader.
+    ShellKilled,
+    /// The terminal emulator goes first, as when a window is closed.
+    WindowClosed,
+}
+
+/// Like [`survivors_after_parent_death`], but in the foreground of a real terminal
+/// with a command that takes a second to shut down and a descendant that ignores
+/// both SIGHUP and SIGTERM.
+///
+/// The terminal matters: when it goes away the kernel sends SIGHUP to `exec` as
+/// well, and writing to it fails. Without one, neither can go wrong.
+fn survivors_in_a_real_terminal(marker: &str, end: TerminalEnd) -> usize {
+    use std::os::fd::{FromRawFd, OwnedFd};
+    use std::os::unix::process::CommandExt;
+
+    let home = sandbox();
+    let (mut master, mut slave) = (0, 0);
+    let (master, slave) = unsafe {
+        let rc = libc::openpty(
+            &mut master,
+            &mut slave,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        );
+        assert_eq!(rc, 0, "openpty failed");
+        // The shell must not inherit the master, or closing it here would not hang
+        // the terminal up.
+        libc::fcntl(master, libc::F_SETFD, libc::FD_CLOEXEC);
+        libc::fcntl(slave, libc::F_SETFD, libc::FD_CLOEXEC);
+        (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave))
+    };
+
+    let mut shell = Command::new("sh");
+    shell
+        .arg("-c")
+        .arg(format!(
+            r#"{} exec --sigterm-timeout 1 -- sh -c 'trap "sleep 1; exit" HUP TERM; sh -c "trap \"\" HUP TERM; while :; do sleep 1; done; : {marker}" & wait' ; :"#,
+            binary_path().display()
+        ))
+        .env("HOME", home.path())
+        .stdin(slave.try_clone().unwrap())
+        .stdout(slave.try_clone().unwrap())
+        .stderr(slave);
+    unsafe {
+        shell.pre_exec(|| {
+            if libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut child = shell.spawn().expect("Failed to spawn the shell");
+    drop(shell); // closes this process's copies of the slave
+
+    // The shell, `exec`, the command, and its descendant.
+    wait_until_started(marker, 4);
+    match end {
+        TerminalEnd::ShellKilled => {
+            // Keep reading, as a terminal emulator does. On macOS a dying session
+            // leader waits until its terminal's output has been read.
+            std::thread::spawn(move || {
+                let _ = std::io::copy(&mut std::fs::File::from(master), &mut std::io::sink());
+            });
+            unsafe {
+                libc::kill(child.id() as i32, libc::SIGKILL);
+            }
+        }
+        TerminalEnd::WindowClosed => drop(master),
+    }
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut remaining = marker_count(marker);
+    while remaining > 0 && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        remaining = marker_count(marker);
+    }
+    kill_marker(marker);
+    let _ = child.kill();
+    let _ = child.wait();
+    remaining
+}
+
+#[test]
+fn test_exec_cleans_up_when_the_shell_in_a_terminal_dies() {
+    let marker = format!("pjexec_ttyshell_{}", std::process::id());
+    let remaining = survivors_in_a_real_terminal(&marker, TerminalEnd::ShellKilled);
+    assert_eq!(remaining, 0, "{remaining} process(es) outlived the shell");
+}
+
+#[test]
+fn test_exec_cleans_up_when_the_terminal_window_closes() {
+    let marker = format!("pjexec_ttyclose_{}", std::process::id());
+    let remaining = survivors_in_a_real_terminal(&marker, TerminalEnd::WindowClosed);
+    assert_eq!(remaining, 0, "{remaining} process(es) outlived the window");
+}
+
+/// `--sigterm-timeout` is a limit, not a delay: once the whole tree is gone, `exec`
+/// must return at once instead of holding the terminal until the timeout.
+#[test]
+fn test_exec_returns_as_soon_as_the_tree_is_gone() {
+    let home = sandbox();
+    let marker = format!("pjexec_prompt_{}", std::process::id());
+    let mut exec = pj(&home)
+        .args(["exec", "--sigterm-timeout", "20", "--"])
+        .args(["sh", "-c", &format!("sleep 30 & wait; : {marker}")])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("Failed to run exec");
+    // `exec` and the command.
+    wait_until_started(&marker, 2);
+
+    let signalled = std::time::Instant::now();
+    unsafe {
+        libc::kill(exec.id() as i32, libc::SIGTERM);
+    }
+    let status = exec.wait().expect("Failed to wait for exec");
+    let elapsed = signalled.elapsed();
+
+    assert_eq!(status.code(), Some(128 + libc::SIGTERM));
+    assert!(
+        elapsed < std::time::Duration::from_secs(5),
+        "exec took {elapsed:?} to return after its tree had exited"
     );
 }
 

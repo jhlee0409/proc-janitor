@@ -140,8 +140,8 @@ pub enum Commands {
     /// Run a command that cannot outlive the terminal that started it
     ///
     /// Prevention instead of cleanup: proc-janitor watches its own parent (your
-    /// shell or terminal) and terminates the command's process tree the moment
-    /// that parent exits. No patterns, no grace period, no daemon required —
+    /// shell or terminal) and terminates the command and the processes under it
+    /// the moment that parent exits. No patterns, no grace period, no daemon required —
     /// macOS's missing PR_SET_PDEATHSIG, built with kqueue.
     ///
     /// Example: proc-janitor exec -- claude

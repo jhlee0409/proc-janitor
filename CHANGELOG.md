@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **`exec` now survives the terminal closing long enough to clean up.** A closing
+  terminal sends SIGHUP to `exec` too, which killed it, and its message to the vanished
+  terminal made it panic. In a real terminal the cleanup therefore never ran. Affected
+  macOS and Linux.
+- **`exec` now kills a descendant that ignores SIGTERM.** It stopped as soon as the
+  command itself had exited, so the SIGKILL that `--sigterm-timeout` promises never
+  reached a descendant that outlived the command. `exec` now follows every process it
+  found until all of them are gone, and returns as soon as they are. A descendant that
+  is slow to stop can therefore hold `exec` open for up to `--sigterm-timeout`.
+  Affected macOS and Linux (#6).
+- **The docs no longer claim that `exec` ends the whole process tree.** They now list
+  what it misses: double-forked processes, and anything left behind by a command that
+  exits first. They also blamed `setsid()`, which does not hide a process by itself.
+
 ## [0.10.2] - 2026-12-09
 
 ### Security

@@ -32,10 +32,15 @@ alias claude='proc-janitor exec -- claude'
 ```
 
 `exec` runs the command and watches its parent, your shell or terminal. When the
-parent exits, `exec` terminates the command's whole process tree. On macOS it learns
-of the exit through kqueue in under a millisecond; on Linux it uses
+parent exits, `exec` terminates the command and the processes still running under it.
+On macOS it learns of the exit through kqueue in under a millisecond; on Linux it uses
 `PR_SET_PDEATHSIG`. It needs no config and no patterns, because it only ever stops
 the command it started and that command's descendants.
+
+It does not catch everything. `exec` can only stop processes that are still under the
+command when it starts cleaning up. If the command exits first, including when the
+closing terminal kills it outright, what it leaves behind keeps running. See
+[Limitations](docs/how-it-works.md#limitations-of-exec).
 
 `exec` is transparent. stdin, stdout and stderr pass through, the exit code is
 preserved, and Ctrl-C behaves as before. It works with any command, not only Claude

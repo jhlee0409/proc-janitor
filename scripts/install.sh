@@ -109,28 +109,6 @@ install() {
     mkdir -p "${LOGS_DIR}"
     success "Created config directory"
 
-    # Create default config if it doesn't exist
-    if [ ! -f "${CONFIG_DIR}/config.toml" ]; then
-        cat > "${CONFIG_DIR}/config.toml" << EOF
-# proc-janitor configuration
-scan_interval = 5
-grace_period = 30
-sigterm_timeout = 5
-
-# Target process patterns (regex)
-targets = ["node.*claude", "claude", "node.*mcp"]
-
-# Whitelist patterns (regex) - processes matching these won't be killed
-whitelist = ["node.*server", "pm2"]
-
-[logging]
-enabled = true
-path = "${HOME}/.proc-janitor/logs"
-retention_days = 7
-EOF
-        success "Created default config"
-    fi
-
     # Build binary
     if [ ! -f "${PROJECT_ROOT}/target/release/${BINARY_NAME}" ]; then
         info "Building binary..."
@@ -142,6 +120,12 @@ EOF
     sudo cp "${PROJECT_ROOT}/target/release/${BINARY_NAME}" "${INSTALL_PATH}"
     sudo chmod +x "${INSTALL_PATH}"
     success "Installed binary to ${INSTALL_PATH}"
+
+    # Create the default config with the binary, so its patterns have one source
+    if [ ! -f "${CONFIG_DIR}/config.toml" ]; then
+        "${INSTALL_PATH}" config init --preset claude
+        success "Created default config"
+    fi
 
     # Install LaunchAgent
     mkdir -p "${LAUNCHAGENT_DIR}"

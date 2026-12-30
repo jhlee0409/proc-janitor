@@ -58,7 +58,7 @@ sigterm_timeout = 5
 # deliberately detached daemon).
 #
 # Run `proc-janitor scan` to see the evidence for each detected process.
-require_dead_session = false
+{require_dead_session}
 
 # ─── Logging ─────────────────────────────────────────────────────────────────
 

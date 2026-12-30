@@ -284,7 +284,7 @@ fn run() -> Result<Option<i32>> {
                 if list_presets {
                     println!("Available presets:");
                     println!("  claude   - Target Claude Code & MCP server processes");
-                    println!("             Patterns: node.*claude, claude, node.*mcp");
+                    println!("             Only processes whose terminal is gone");
                     println!("  dev      - Target common dev tools");
                     println!("             Patterns: node, cargo, python, webpack|vite|esbuild");
                     println!("  minimal  - Empty targets for fully manual configuration");

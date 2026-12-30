@@ -155,16 +155,15 @@ proc-janitor clean                # list targets, ask, then SIGTERM → SIGKILL
 proc-janitor start                # or run the daemon and stop thinking about it
 ```
 
-Check what `scan` finds before you start the daemon. Patterns match the whole command
-line, so `--preset claude` is a starting point, not a complete list:
+Check what `scan` finds before you start the daemon. `--preset claude` targets Claude Code
+and MCP servers run by node, and only once the terminal they came from is gone. That
+leaves system services and `claude --bg` sessions alone, but it also means:
 
-- **It misses some MCP servers.** Its whitelist protects `node.*server`, which also covers
-  `node .../mcp-server-filesystem`. Servers that do not run under node, such as Python ones,
-  match no target.
-- **It stops only the processes that match.** A dev server started by Claude Code needs its
-  own pattern, even if the shell that ran it matches.
-- **It can match something you want to keep**, such as a background service with `claude`
-  in its path. Add those to the whitelist.
+- **It misses some leftovers.** MCP servers that do not run under node, such as Python
+  ones, match no target. A shell command that Claude Code was running has its own session,
+  so it does not count as left behind by a terminal.
+- **It can match something you want to keep**, such as an MCP server you started with
+  `nohup` before closing the terminal. Add those to the whitelist.
 
 Once the daemon has seen a target process, it notices within about 30 ms when that
 process's parent dies. It then waits a grace period (default 30 s) so the process

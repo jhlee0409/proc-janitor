@@ -18,20 +18,21 @@ sigterm_timeout = 5
 
 # Target process patterns (regex)
 targets = [
-    "node.*claude",    # Claude Code
-    "claude",          # Claude CLI
-    "node.*mcp",       # MCP servers run by node
+    "^([^ ]*/)?claude( |$)",                  # Claude Code
+    "node [^ ]*/claude(-code/[^ ]*)?( |$)",   # Claude Code installed with npm
+    "node.*mcp",                              # MCP servers run by node
 ]
 
 # Never kill these (regex)
 whitelist = [
-    "node.*server",    # Your web servers (also protects node .../mcp-server-*)
-    "pm2",             # Process managers
+    "node.*server.*[.][cm]?[jt]s",  # Servers started from a script, such as node server.js
+    "pm2",                          # Process managers
+    "claude (daemon|bg-)",          # claude --bg sessions
 ]
 
 # Require evidence that the process's session is gone, not just PPID=1
-# (see "Orphan Evidence" in docs/how-it-works.md). Off by default.
-require_dead_session = false
+# (see "Orphan Evidence" in docs/how-it-works.md). On in the claude preset, off otherwise.
+require_dead_session = true
 
 [logging]
 enabled = true

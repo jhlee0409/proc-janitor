@@ -68,7 +68,8 @@ The session id discriminates far better. Of those same 470 processes:
 `require_dead_session = true` restricts cleanup to the last category — the actual
 signature of the problem this tool exists to solve. The trade-off: orphans that
 called `setsid()` become their own session leader and are then indistinguishable
-from an intentional daemon, so they are skipped.
+from an intentional daemon, so they are skipped. The `claude` preset turns this on,
+because `claude --bg` sessions and launchd services have PPID 1 as well.
 
 ## Prevention: `proc-janitor exec`
 

@@ -10,8 +10,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - **The README leads with cleaning up orphans, not with `exec` for Claude Code.** Tested
   with Claude Code 2.1.358 on macOS: it stops its own MCP servers and shell commands when
-  its terminal closes, so `exec` changed nothing. The docs now say so, and list what the
-  `claude` preset misses and what it can match by mistake.
+  its terminal closes, so `exec` changed nothing. The docs now say so.
+
+### Fixed
+- **The `claude` preset no longer kills `claude --bg` sessions or services.** Its bare
+  `claude` pattern matched any command line containing that word, and background sessions
+  and launchd services have PPID 1 like an orphan. A running daemon would have stopped
+  them after the grace period. The preset now matches the Claude Code command itself,
+  whitelists background sessions, and sets `require_dead_session = true`, so it only acts
+  on processes whose terminal is gone.
+- **The `claude` preset now finds `node .../mcp-server-*`.** The whitelist entry
+  `node.*server` protected them. It now protects only servers started from a script file.
+- `config init` auto-detection, the config that `config edit` creates, and
+  `scripts/install.sh` use the same patterns.
+
+**Existing configs are not changed.** If yours came from the `claude` preset, back it up
+and run `proc-janitor config init --force --preset claude`, or set
+`require_dead_session = true`.
 
 ## [0.10.3] - 2026-12-25
 

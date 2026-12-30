@@ -92,13 +92,9 @@ impl Default for Config {
                 scan_interval: 5,
                 grace_period: 30,
                 sigterm_timeout: 5,
-                targets: vec![
-                    "node.*claude".to_string(),
-                    "claude".to_string(),
-                    "node.*mcp".to_string(),
-                ],
-                whitelist: vec!["node.*server".to_string(), "pm2".to_string()],
-                require_dead_session: false,
+                targets: to_strings(CLAUDE_TARGETS),
+                whitelist: to_strings(CLAUDE_WHITELIST),
+                require_dead_session: true,
                 logging: LoggingConfig {
                     enabled: true,
                     path: log_path,
@@ -123,13 +119,9 @@ impl Config {
             scan_interval: 5,
             grace_period: 30,
             sigterm_timeout: 5,
-            targets: vec![
-                "node.*claude".to_string(),
-                "claude".to_string(),
-                "node.*mcp".to_string(),
-            ],
-            whitelist: vec!["node.*server".to_string(), "pm2".to_string()],
-            require_dead_session: false,
+            targets: to_strings(CLAUDE_TARGETS),
+            whitelist: to_strings(CLAUDE_WHITELIST),
+            require_dead_session: true,
             logging: LoggingConfig {
                 enabled: true,
                 path: log_path,
@@ -224,6 +216,8 @@ impl Config {
             let mut config = Self::new_default()?;
             config.targets = Vec::new();
             config.whitelist = Vec::new();
+            // Belongs to the built-in targets, not to targets from the environment.
+            config.require_dead_session = false;
             return Ok(config);
         }
 
@@ -436,6 +430,32 @@ pub fn ensure_config_dir() -> Result<()> {
 /// Commented config template (embedded at compile time)
 const CONFIG_TEMPLATE: &str = include_str!("config_template.toml");
 
+/// What Claude Code can leave behind: the CLI itself, and MCP servers run by node.
+///
+/// Patterns match the whole command line, so a bare `claude` also matched any
+/// program with "claude" somewhere in a path or an argument.
+const CLAUDE_TARGETS: &[&str] = &[
+    "^([^ ]*/)?claude( |$)",
+    "node [^ ]*/claude(-code/[^ ]*)?( |$)",
+    "node.*mcp",
+];
+
+/// What the Claude targets must not touch.
+///
+/// - A server started from a script (`node /srv/my-mcp/server.js`) is likely to be one
+///   the user runs on purpose. An installed MCP command (`node .../bin/mcp-server-git`)
+///   has no script extension, so it is not protected.
+/// - `claude --bg` sessions and their supervisor run without a terminal by design.
+///
+/// `[.]` rather than `\.`: these are written into TOML basic strings.
+const CLAUDE_WHITELIST: &[&str] = &["node.*server.*[.][cm]?[jt]s", "pm2", "claude (daemon|bg-)"];
+
+fn to_strings(patterns: &[&str]) -> Vec<String> {
+    patterns.iter().map(|p| p.to_string()).collect()
+}
+
+const CLAUDE_CATEGORY: &str = "Claude Code";
+
 /// Known dev tool categories for smart detection
 const DEV_CATEGORIES: &[(&str, &[&str], &[&str])] = &[
     // (category_name, process_name_patterns, suggested_target_regexes)
@@ -444,11 +464,7 @@ const DEV_CATEGORIES: &[(&str, &[&str], &[&str])] = &[
         &["node", "npm", "npx", "yarn", "pnpm"],
         &["node"],
     ),
-    (
-        "Claude Code",
-        &["claude"],
-        &["node.*claude", "claude", "node.*mcp"],
-    ),
+    (CLAUDE_CATEGORY, &["claude"], CLAUDE_TARGETS),
     ("Rust/Cargo", &["cargo", "rustc", "rustup"], &["cargo"]),
     ("Python", &["python", "python3", "pip", "pip3"], &["python"]),
     (
@@ -465,21 +481,27 @@ const DEV_CATEGORIES: &[(&str, &[&str], &[&str])] = &[
 struct Preset {
     targets: Vec<&'static str>,
     whitelist: Vec<&'static str>,
+    require_dead_session: bool,
 }
 
 fn get_preset(name: &str) -> Result<Preset> {
     match name {
         "claude" => Ok(Preset {
-            targets: vec!["node.*claude", "claude", "node.*mcp"],
-            whitelist: vec!["node.*server", "pm2"],
+            targets: CLAUDE_TARGETS.to_vec(),
+            whitelist: CLAUDE_WHITELIST.to_vec(),
+            // Services and `claude --bg` sessions have PPID 1 too. Only a process
+            // whose terminal is gone is certain to have been left behind.
+            require_dead_session: true,
         }),
         "dev" => Ok(Preset {
             targets: vec!["node", "cargo", "python", "webpack|vite|esbuild"],
             whitelist: vec!["node.*server", "pm2", "node.*next"],
+            require_dead_session: false,
         }),
         "minimal" => Ok(Preset {
             targets: vec![],
             whitelist: vec![],
+            require_dead_session: false,
         }),
         _ => anyhow::bail!("Unknown preset: '{name}'. Available: claude, dev, minimal"),
     }
@@ -498,8 +520,12 @@ fn format_toml_field(name: &str, items: &[&str]) -> String {
     format!("{name} = [\n{formatted}\n]")
 }
 
-/// Render config template with targets, whitelist, and log path
-fn render_template(targets: &[&str], whitelist: &[&str]) -> Result<String> {
+/// Render config template with targets, whitelist, orphan evidence, and log path
+fn render_template(
+    targets: &[&str],
+    whitelist: &[&str],
+    require_dead_session: bool,
+) -> Result<String> {
     let log_path = dirs::home_dir()
         .ok_or_else(|| anyhow::anyhow!("HOME directory not found"))?
         .join(".proc-janitor")
@@ -509,6 +535,10 @@ fn render_template(targets: &[&str], whitelist: &[&str]) -> Result<String> {
     Ok(CONFIG_TEMPLATE
         .replace("{targets}", &format_toml_field("targets", targets))
         .replace("{whitelist}", &format_toml_field("whitelist", whitelist))
+        .replace(
+            "{require_dead_session}",
+            &format!("require_dead_session = {require_dead_session}"),
+        )
         .replace("{log_path}", &log_path))
 }
 
@@ -591,7 +621,7 @@ pub fn init(force: bool, preset: Option<String>, yes: bool) -> Result<()> {
     if let Some(preset_name) = preset {
         // Preset mode
         let p = get_preset(&preset_name)?;
-        let content = render_template(&p.targets, &p.whitelist)?;
+        let content = render_template(&p.targets, &p.whitelist, p.require_dead_session)?;
         write_config(&path, &content)?;
         println!(
             "Config created with '{}' preset: {}",
@@ -621,7 +651,7 @@ pub fn init(force: bool, preset: Option<String>, yes: bool) -> Result<()> {
     if detected.is_empty() {
         println!("No orphaned dev processes detected.");
         println!("Creating config with empty targets (add patterns manually).\n");
-        let content = render_template(&[], &[])?;
+        let content = render_template(&[], &[], false)?;
         write_config(&path, &content)?;
         println!("Config file created: {}", path.display());
         println!("Edit with: proc-janitor config edit");
@@ -634,6 +664,7 @@ pub fn init(force: bool, preset: Option<String>, yes: bool) -> Result<()> {
     // Show detected orphans
     println!("Detected orphaned processes:");
     let mut all_targets: Vec<&str> = Vec::new();
+    let found_claude = detected.iter().any(|(c, _, _)| c == CLAUDE_CATEGORY);
     for (category, patterns, count) in &detected {
         let check_mark = if use_color() {
             format!("{}", "✓".green())
@@ -664,15 +695,20 @@ pub fn init(force: bool, preset: Option<String>, yes: bool) -> Result<()> {
 
     if !confirmed {
         println!("Creating config with empty targets instead.");
-        let content = render_template(&[], &[])?;
+        let content = render_template(&[], &[], false)?;
         write_config(&path, &content)?;
     } else {
-        let whitelist: Vec<&str> = if all_targets.iter().any(|t| t.contains("node")) {
-            vec!["node.*server", "pm2"]
-        } else {
-            vec![]
-        };
-        let content = render_template(&all_targets, &whitelist)?;
+        let mut whitelist: Vec<&str> = Vec::new();
+        if all_targets.contains(&"node") {
+            // The broad `node` target needs the broad protection.
+            whitelist.push("node.*server");
+        }
+        if found_claude {
+            whitelist.extend(CLAUDE_WHITELIST);
+        } else if !whitelist.is_empty() {
+            whitelist.push("pm2");
+        }
+        let content = render_template(&all_targets, &whitelist, found_claude)?;
         write_config(&path, &content)?;
     }
 
@@ -690,9 +726,7 @@ pub fn edit() -> Result<()> {
 
     // Create commented template if config doesn't exist
     if !path.exists() {
-        let default_targets = &["node.*claude", "claude", "node.*mcp"];
-        let default_whitelist = &["node.*server", "pm2"];
-        let content = render_template(default_targets, default_whitelist)?;
+        let content = render_template(CLAUDE_TARGETS, CLAUDE_WHITELIST, true)?;
         use std::io::Write;
         let mut file = crate::util::open_nofollow_write(&path)?;
         file.write_all(content.as_bytes())
@@ -808,13 +842,13 @@ pub fn show_env() -> Result<()> {
             "PROC_JANITOR_TARGETS",
             "Target patterns (comma-separated regexes)",
             "regex list",
-            "node.*claude,claude,node.*mcp",
+            "(none)",
         ),
         (
             "PROC_JANITOR_WHITELIST",
             "Whitelist patterns (comma-separated regexes)",
             "regex list",
-            "node.*server,pm2",
+            "(none)",
         ),
         (
             "PROC_JANITOR_REQUIRE_DEAD_SESSION",
@@ -904,8 +938,8 @@ mod tests {
         assert_eq!(config.scan_interval, 5);
         assert_eq!(config.grace_period, 30);
         assert_eq!(config.sigterm_timeout, 5);
-        assert_eq!(config.targets.len(), 3);
-        assert_eq!(config.whitelist.len(), 2);
+        assert_eq!(config.targets, CLAUDE_TARGETS);
+        assert_eq!(config.whitelist, CLAUDE_WHITELIST);
         assert!(config.logging.enabled);
         assert_eq!(config.logging.retention_days, 7);
     }
@@ -1243,5 +1277,66 @@ mod tests {
 
         // Cleanup
         std::env::remove_var("PROC_JANITOR_TARGETS");
+    }
+
+    fn preset_selects(name: &str, cmdline: &str) -> bool {
+        let preset = get_preset(name).unwrap();
+        let compile = |patterns: &[&str]| -> Vec<regex::Regex> {
+            patterns
+                .iter()
+                .map(|p| crate::scanner::compile_pattern(p).unwrap())
+                .collect()
+        };
+        crate::scanner::matches_any(&compile(&preset.targets), cmdline)
+            && !crate::scanner::matches_any(&compile(&preset.whitelist), cmdline)
+    }
+
+    #[test]
+    fn test_claude_preset_selects_claude_code_and_mcp_servers() {
+        for cmdline in [
+            "claude",
+            "claude --resume 1234",
+            "/Users/me/.local/bin/claude --permission-mode auto",
+            "node /opt/homebrew/bin/claude",
+            "node /usr/lib/node_modules/@anthropic-ai/claude-code/cli.js -c",
+            "node /Users/me/.npm/_npx/a1b2/node_modules/.bin/mcp-server-filesystem /Users/me/src",
+            "node /Users/me/.npm/_npx/a1b2/node_modules/.bin/playwright-mcp",
+        ] {
+            assert!(preset_selects("claude", cmdline), "missed: {cmdline}");
+        }
+    }
+
+    #[test]
+    fn test_claude_preset_leaves_services_and_background_sessions_alone() {
+        for cmdline in [
+            "/Users/me/.local/bin/claude daemon run --origin transient",
+            "claude bg-pty-host --bg-pty-host /tmp/cc-daemon/a.sock -- /Users/me/bin/claude",
+            "claude bg-spare --bg-spare /tmp/cc-daemon/a.sock",
+            "/opt/claude-history-viewer --serve --port 3799",
+            "node --import tsx /srv/app/cli.ts --generator claude-subscription",
+            "node /srv/my-mcp-server/dist/index.js",
+            "node ./mcp/server.mjs",
+            "vim notes/claude.md",
+        ] {
+            assert!(!preset_selects("claude", cmdline), "selected: {cmdline}");
+        }
+    }
+
+    /// The patterns alone cannot tell a service from an orphan, so every config
+    /// written with them must also ask for evidence.
+    #[test]
+    fn test_claude_preset_config_round_trips_with_dead_session_required() {
+        let preset = get_preset("claude").unwrap();
+        let content = render_template(
+            &preset.targets,
+            &preset.whitelist,
+            preset.require_dead_session,
+        )
+        .unwrap();
+        let config: Config = toml::from_str(&content).unwrap();
+        config.validate().unwrap();
+        assert!(config.require_dead_session);
+        assert_eq!(config.targets, preset.targets);
+        assert_eq!(config.whitelist, preset.whitelist);
     }
 }

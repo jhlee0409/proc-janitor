@@ -1,6 +1,6 @@
 # proc-janitor
 
-> Stop orphaned AI agent and MCP server processes from eating your RAM. macOS first, Linux experimental.
+> Find and stop orphaned dev processes (MCP servers, dev servers, AI agents) before they eat your RAM. macOS first, Linux experimental.
 
 [![CI](https://github.com/jhlee0409/proc-janitor/actions/workflows/ci.yml/badge.svg)](https://github.com/jhlee0409/proc-janitor/actions/workflows/ci.yml)
 [![Release](https://github.com/jhlee0409/proc-janitor/actions/workflows/release.yml/badge.svg)](https://github.com/jhlee0409/proc-janitor/releases)
@@ -11,40 +11,24 @@
 
 ## Why?
 
-You close a terminal tab running **Claude Code**, an **MCP server**, or a Node.js dev
-tool, and the process keeps running. It is now an orphan (`PPID=1`), still holding
-200–300 MB each. A few days of normal work leaves gigabytes behind, and the usual
-fix is `pkill -f claude` every few hours.
+When a program dies without stopping the processes it started, they keep running. They
+become orphans: the system hands them to PID 1, they keep their memory, and nothing
+stops them until you find them yourself.
 
 This happens because:
 
-- **Terminals don't always send SIGHUP** when closed via Cmd+W or the window button
-- **macOS lacks `prctl(PR_SET_PDEATHSIG)`**, so nothing kills children when the parent dies
-- **Processes escape process groups** via `setsid`, `disown`, or background execution
+- **A program that is force-killed or crashes** never runs its own cleanup.
+- **Some processes ignore the hint.** They ignore SIGHUP and SIGTERM, or never notice that their parent is gone.
+- **macOS lacks `prctl(PR_SET_PDEATHSIG)`**, so a process cannot ask to be stopped when its parent dies.
 
-proc-janitor fixes it two ways: it stops new orphans from forming, and it cleans up the
-ones already there.
+Claude Code is an example. When you close its terminal it stops its MCP servers and
+shell commands itself. When it is force-killed (`kill -9`), a shell command it was
+running stays behind, and so does any MCP server that does not exit when its input
+closes. (Tested with Claude Code 2.1.358 on macOS.)
 
-## Prevent orphans: one alias
-
-```bash
-alias claude='proc-janitor exec -- claude'
-```
-
-`exec` runs the command and watches its parent, your shell or terminal. When the
-parent exits, `exec` terminates the command and the processes still running under it.
-On macOS it learns of the exit through kqueue in under a millisecond; on Linux it uses
-`PR_SET_PDEATHSIG`. It needs no config and no patterns, because it only ever stops
-the command it started and that command's descendants.
-
-It does not catch everything. `exec` can only stop processes that are still under the
-command when it starts cleaning up. If the command exits first, including when the
-closing terminal kills it outright, what it leaves behind keeps running. See
-[Limitations](docs/how-it-works.md#limitations-of-exec).
-
-`exec` is transparent. stdin, stdout and stderr pass through, the exit code is
-preserved, and Ctrl-C behaves as before. It works with any command, not only Claude
-Code.
+proc-janitor finds the orphans that match patterns you choose and stops them, on demand
+or as a daemon. For a single command, [`exec`](#tie-one-command-to-its-terminal) can keep
+orphans from forming.
 
 ## Install
 
@@ -147,7 +131,7 @@ brew uninstall proc-janitor
 
 </details>
 
-## Clean up what's already there
+## Clean up orphans
 
 ```bash
 proc-janitor config init          # pick what counts as a target (or: --preset claude)
@@ -159,7 +143,7 @@ Example output:
 ```text
 Found 3 orphaned process(es) holding 812.4 MB:
   PID 48213 - node (402.1 MB  2d 5h  session leader gone)
-    Command: node /opt/homebrew/bin/claude
+    Command: node /Users/you/project/node_modules/.bin/slow-mcp
   ...
 
 Run 'proc-janitor clean --dry-run' to preview, then 'proc-janitor clean' to free 812.4 MB.
@@ -171,9 +155,43 @@ proc-janitor clean                # list targets, ask, then SIGTERM → SIGKILL
 proc-janitor start                # or run the daemon and stop thinking about it
 ```
 
+Check what `scan` finds before you start the daemon. Patterns match the whole command
+line, so `--preset claude` is a starting point, not a complete list:
+
+- **It misses some MCP servers.** Its whitelist protects `node.*server`, which also covers
+  `node .../mcp-server-filesystem`. Servers that do not run under node, such as Python ones,
+  match no target.
+- **It stops only the processes that match.** A dev server started by Claude Code needs its
+  own pattern, even if the shell that ran it matches.
+- **It can match something you want to keep**, such as a background service with `claude`
+  in its path. Add those to the whitelist.
+
 Once the daemon has seen a target process, it notices within about 30 ms when that
-process's terminal dies. It then waits a grace period (default 30 s) so the process
+process's parent dies. It then waits a grace period (default 30 s) so the process
 can exit on its own, and logs every kill.
+
+## Tie one command to its terminal
+
+```bash
+proc-janitor exec -- <command>
+```
+
+`exec` runs the command and watches its parent, your shell or terminal. When the
+parent exits, `exec` terminates the command and the processes still running under it.
+On macOS it learns of the exit through kqueue in under a millisecond; on Linux it uses
+`PR_SET_PDEATHSIG`. It needs no config and no patterns, because it only ever stops
+the command it started and that command's descendants.
+
+Use it for a command that keeps running after its terminal or parent script is gone. A
+command that already cleans up after itself, as Claude Code does, gains nothing from it.
+
+It does not catch everything. `exec` can only stop processes that are still under the
+command when it starts cleaning up. If the command exits first, including when it is
+force-killed or the closing terminal kills it outright, what it leaves behind keeps
+running. See [Limitations](docs/how-it-works.md#limitations-of-exec).
+
+`exec` is transparent. stdin, stdout and stderr pass through, the exit code is
+preserved, and Ctrl-C behaves as before.
 
 ## Safe by default
 

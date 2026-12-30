@@ -133,6 +133,13 @@ impl Daemon {
             eprintln!("Warning: Failed to initialize logger: {e}");
             // Continue without file logging
         }
+        if self.config.has_old_claude_preset() {
+            tracing::warn!(
+                "{}. {}.",
+                crate::config::OLD_CLAUDE_PRESET_PROBLEM,
+                crate::config::OLD_CLAUDE_PRESET_FIX
+            );
+        }
 
         self.running.store(true, Ordering::SeqCst);
 
@@ -636,6 +643,15 @@ pub fn start(foreground: bool, dry_run: bool) -> Result<()> {
         bail!(
             "No target patterns configured — the daemon would do nothing. \
              Run 'proc-janitor config init' (or set PROC_JANITOR_TARGETS) first."
+        );
+    }
+
+    // Before daemonizing, while stderr is still the user's terminal.
+    if config.has_old_claude_preset() {
+        eprintln!(
+            "Warning: {}.\n{}.",
+            crate::config::OLD_CLAUDE_PRESET_PROBLEM,
+            crate::config::OLD_CLAUDE_PRESET_FIX
         );
     }
 

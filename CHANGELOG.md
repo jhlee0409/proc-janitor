@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **`doctor` and `start` warn about the old `claude` preset.** Upgrading does not rewrite
+  an existing config, so one written before 0.10.4 can still kill `claude --bg` sessions
+  and services. Both commands now say so and how to fix it. The daemon still starts.
+
+### Fixed
+- **`config init` writes the config file with mode `0600`.** It left the file at `0644`,
+  and every later command then warned about its permissions. `--force` also tightens a
+  file that already exists, and `config edit` does the same for a file it creates.
+
 ## [0.10.4] - 2026-12-30
 
 ### Changed

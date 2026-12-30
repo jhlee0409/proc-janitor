@@ -156,6 +156,29 @@ fn check_targets_configured() -> bool {
     }
 }
 
+/// Upgrading does not rewrite an existing config, so say when it holds the patterns
+/// the `claude` preset wrote before 0.10.4.
+fn check_claude_preset() -> bool {
+    match config::Config::load() {
+        Ok(cfg) if cfg.has_old_claude_preset() => {
+            fail(
+                "Claude preset",
+                config::OLD_CLAUDE_PRESET_PROBLEM,
+                Some(config::OLD_CLAUDE_PRESET_FIX),
+            );
+            false
+        }
+        Ok(_) => {
+            pass("Claude preset", "No outdated patterns");
+            true
+        }
+        Err(_) => {
+            fail("Claude preset", "Cannot load config", None);
+            false
+        }
+    }
+}
+
 /// Would the daemon's own command line match a target pattern?
 ///
 /// The daemon refuses to signal itself (since 0.8.3), so this cannot make it
@@ -678,7 +701,7 @@ pub fn run() -> Result<()> {
     println!();
 
     let mut passed = 0;
-    let total = 12;
+    let total = 13;
 
     if check_config_file() {
         passed += 1;
@@ -687,6 +710,9 @@ pub fn run() -> Result<()> {
         passed += 1;
     }
     if check_targets_configured() {
+        passed += 1;
+    }
+    if check_claude_preset() {
         passed += 1;
     }
     if check_self_matching_patterns() {

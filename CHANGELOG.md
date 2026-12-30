@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **The README leads with cleaning up orphans, not with `exec` for Claude Code.** Tested
+  with Claude Code 2.1.358 on macOS: it stops its own MCP servers and shell commands when
+  its terminal closes, so `exec` changed nothing. The docs now say so, and list what the
+  `claude` preset misses and what it can match by mistake.
+
 ## [0.10.3] - 2026-12-25
 
 ### Fixed

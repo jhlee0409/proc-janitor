@@ -77,7 +77,7 @@ decides from regex patterns whether they should die. `exec` is prevention, and i
 needs no patterns at all:
 
 ```bash
-proc-janitor exec -- claude
+proc-janitor exec -- <command>
 ```
 
 proc-janitor watches its own parent (your shell or terminal) and terminates the
@@ -86,7 +86,7 @@ process it started and exactly whose death should end it, so there is nothing to
 match and no false positive to worry about.
 
 ```text
-terminal ──spawns──▶ proc-janitor exec ──spawns──▶ claude
+terminal ──spawns──▶ proc-janitor exec ──spawns──▶ command
    │                        │
    └── exits ───────────────┤  NOTE_EXIT (macOS) / PDEATHSIG (Linux)
                             ▼
@@ -94,7 +94,7 @@ terminal ──spawns──▶ proc-janitor exec ──spawns──▶ claude
 ```
 
 Linux has a kernel mechanism for this, `prctl(PR_SET_PDEATHSIG)`. macOS does not
-— that is root cause #2 in [the README](../README.md#why) — but kqueue's
+(see [the README](../README.md#why)), but kqueue's
 `EVFILT_PROC`/`NOTE_EXIT` can watch any PID without privileges, so the same
 guarantee is available there. Measured on macOS 25.6: **0.22 ms** from the parent
 exiting to the notification arriving. No polling, no process-table scanning, no
@@ -102,10 +102,6 @@ daemon required.
 
 `exec` is transparent: stdin/stdout/stderr are inherited and the command's exit
 code is propagated unchanged, so it composes with shell aliases and scripts.
-
-```bash
-alias claude='proc-janitor exec -- claude'
-```
 
 **Termination.** `exec` also takes the command down when it is itself told to
 stop (`kill`, `pkill`, a service manager stopping the unit) — otherwise the very
@@ -126,7 +122,8 @@ skipped rather than killed.
   re-parented to init (or launchd), so the walk cannot reach it. `setsid()` alone does
   not hide a process, because it leaves the parent PID unchanged.
 - **Nothing is cleaned up when the command exits on its own.** A background process
-  it leaves behind keeps running, as it would without `exec`.
+  it leaves behind keeps running, as it would without `exec`. The same is true when
+  the command is force-killed.
 - **A closing terminal can end the command first.** It sends SIGHUP to the command as
   well as to `exec`. A command that takes a moment to shut down is cleaned up with
   everything under it. One that dies at once leaves its children re-parented before
@@ -135,6 +132,11 @@ skipped rather than killed.
   it exits before `exec` next looks (every 100 ms).
 
 The pattern-matching daemon can clean up all of these, if the process matches a target.
+
+**Claude Code does not need `exec`.** In tests with Claude Code 2.1.358 in a macOS
+pseudo-terminal, closing the terminal left nothing running with or without `exec`, even
+an MCP server that ignores SIGHUP and SIGTERM. Force-killing Claude Code left that server
+and a running shell command behind, also with or without `exec`.
 
 ## Architecture
 

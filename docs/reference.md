@@ -20,12 +20,12 @@ sigterm_timeout = 5
 targets = [
     "node.*claude",    # Claude Code
     "claude",          # Claude CLI
-    "node.*mcp",       # MCP servers
+    "node.*mcp",       # MCP servers run by node
 ]
 
 # Never kill these (regex)
 whitelist = [
-    "node.*server",    # Your web servers
+    "node.*server",    # Your web servers (also protects node .../mcp-server-*)
     "pm2",             # Process managers
 ]
 

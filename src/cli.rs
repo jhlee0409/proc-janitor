@@ -144,7 +144,7 @@ pub enum Commands {
     /// the moment that parent exits. No patterns, no grace period, no daemon required —
     /// macOS's missing PR_SET_PDEATHSIG, built with kqueue.
     ///
-    /// Example: proc-janitor exec -- claude
+    /// Example: proc-janitor exec -- ./dev.sh
     Exec {
         /// Command and arguments to run (everything after `--`)
         #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]

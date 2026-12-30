@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.4] - 2026-12-30
+
 ### Changed
 - **The README leads with cleaning up orphans, not with `exec` for Claude Code.** Tested
   with Claude Code 2.1.358 on macOS: it stops its own MCP servers and shell commands when

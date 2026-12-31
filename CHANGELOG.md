@@ -13,6 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and services. Both commands now say so and how to fix it. The daemon still starts.
 
 ### Fixed
+- **`proc-janitor start` in the background now cleans up.** The daemon stopped forever in
+  its first scan, so it never killed anything, while `status` showed it as running.
+  Reproduced on macOS with 0.10.4; earlier releases start the same way. `start
+  --foreground`, which the launchd and systemd services use, was not affected. After
+  upgrading, check what `proc-janitor scan` finds, because the daemon will now kill it,
+  and then run `proc-janitor restart`.
 - **`config init` writes the config file with mode `0600`.** It left the file at `0644`,
   and every later command then warned about its permissions. `--force` also tightens a
   file that already exists, and `config edit` does the same for a file it creates.

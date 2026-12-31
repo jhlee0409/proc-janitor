@@ -191,6 +191,15 @@ impl Config {
         Ok(())
     }
 
+    /// Does this config still select what the `claude` preset selected before 0.10.4?
+    ///
+    /// A bare `claude` matches any command line containing the word, including
+    /// `claude --bg` sessions and services, which have PPID 1 like an orphan.
+    /// `require_dead_session` spares them, so either fix silences the warning.
+    pub fn has_old_claude_preset(&self) -> bool {
+        !self.require_dead_session && self.targets.iter().any(|t| t == "claude")
+    }
+
     /// Load configuration from ~/.config/proc-janitor/config.toml
     pub fn load() -> Result<Self> {
         let mut config = Self::load_from_file()?;
@@ -427,6 +436,15 @@ pub fn ensure_config_dir() -> Result<()> {
     Ok(())
 }
 
+/// Shown by `doctor` and at daemon start. See [`Config::has_old_claude_preset`].
+pub const OLD_CLAUDE_PRESET_PROBLEM: &str =
+    "The target pattern 'claude' also matches 'claude --bg' sessions and services";
+/// The key's position matters: after `[logging]` TOML reads it as part of that table,
+/// where it is ignored.
+pub const OLD_CLAUDE_PRESET_FIX: &str =
+    "Add 'require_dead_session = true' above [logging] in the config, or back it up and run \
+     'proc-janitor config init --force --preset claude'";
+
 /// Commented config template (embedded at compile time)
 const CONFIG_TEMPLATE: &str = include_str!("config_template.toml");
 
@@ -593,10 +611,17 @@ fn detect_orphan_categories() -> Vec<(String, Vec<String>, usize)> {
     results
 }
 
-/// Write config file and validate
+/// Write config file, readable by its owner only, and validate
 fn write_config(path: &std::path::Path, content: &str) -> Result<()> {
     use std::io::Write;
     let mut file = crate::util::open_nofollow_write(path)?;
+    // On the open file, not at creation: `--force` overwrites a file that already has
+    // a mode. A failure is not fatal, because `Config::load` warns about loose modes.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
+    }
     file.write_all(content.as_bytes())
         .with_context(|| format!("Failed to write config file: {}", path.display()))?;
 
@@ -727,10 +752,7 @@ pub fn edit() -> Result<()> {
     // Create commented template if config doesn't exist
     if !path.exists() {
         let content = render_template(CLAUDE_TARGETS, CLAUDE_WHITELIST, true)?;
-        use std::io::Write;
-        let mut file = crate::util::open_nofollow_write(&path)?;
-        file.write_all(content.as_bytes())
-            .with_context(|| format!("Failed to write config file: {}", path.display()))?;
+        write_config(&path, &content)?;
     }
 
     // Get editor from environment or use default
@@ -1319,6 +1341,32 @@ mod tests {
             "vim notes/claude.md",
         ] {
             assert!(!preset_selects("claude", cmdline), "selected: {cmdline}");
+        }
+    }
+
+    #[test]
+    fn test_old_claude_preset_is_recognised() {
+        let has_old_preset = |toml: &str| {
+            toml::from_str::<Config>(toml)
+                .unwrap()
+                .has_old_claude_preset()
+        };
+
+        for old in [
+            // What `--preset claude` wrote until 0.10.3.
+            r#"targets = ["node.*claude", "claude", "node.*mcp"]"#,
+            // What auto-detection could write, and the order the first README used.
+            r#"targets = ["node", "claude", "node.*claude", "node.*mcp"]"#,
+        ] {
+            assert!(has_old_preset(old), "missed: {old}");
+            let fixed = format!("require_dead_session = true\n{old}");
+            assert!(!has_old_preset(&fixed), "still reported: {fixed}");
+        }
+        assert!(!has_old_preset(r#"targets = ["my-claude-tool"]"#));
+        for name in ["claude", "dev", "minimal"] {
+            let p = get_preset(name).unwrap();
+            let toml = render_template(&p.targets, &p.whitelist, p.require_dead_session).unwrap();
+            assert!(!has_old_preset(&toml), "reported current preset: {name}");
         }
     }
 

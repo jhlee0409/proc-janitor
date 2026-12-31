@@ -228,6 +228,7 @@ launchctl unload ~/Library/LaunchAgents/com.proc-janitor.plist
 - **Confirm before killing** — interactive `clean` lists targets and prompts on a terminal (`-y` to skip, `-d` for a dry-run); non-TTY usage (scripts/cron) proceeds unprompted
 - **Scan before clean** — `scan` is always safe (detection only), `clean` is always destructive (with optional filters)
 - **Atomic file operations** — config and session data use file locking with fsync for crash safety
-- **Directory permissions** — `~/.proc-janitor/` created with `0o700` (owner-only access)
+- **File permissions** — `~/.proc-janitor/` is created with `0o700` and the config file is written with `0o600` (owner-only access)
+- **Outdated preset warning** — `doctor` and `start` warn when the config still has the bare `claude` pattern from before 0.10.4 without `require_dead_session = true`
 - **Audit logging** — every termination is recorded to the rotating log (`~/.proc-janitor/logs/proc-janitor.<date>.log`, subject to `retention_days`) and to `stats.jsonl`, with timestamps, PID, and the signal used
 - **Supervisor logs are left alone** — `launchd.log` / `launchd.err` / `daemon.out` / `daemon.err` are written by launchd, systemd, or the daemonizer, which hold those files open; proc-janitor never rotates or deletes them (deleting a file the supervisor has open would silently discard all further output). They are unrotated, so `doctor` warns when one exceeds 10 MiB and tells you how to truncate it

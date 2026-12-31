@@ -274,6 +274,72 @@ fn test_doctor_command() {
     assert!(output.status.success());
 }
 
+/// Stdout and stderr of `proc-janitor <args>`, stopped after two seconds if still running.
+fn output_within_two_seconds(home: &TempDir, args: &[&str]) -> String {
+    let mut child = pj(home)
+        .args(args)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("Failed to run proc-janitor");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while child.try_wait().expect("Failed to poll").is_none() {
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let output = child.wait_with_output().expect("Failed to collect output");
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    )
+}
+
+/// Upgrading leaves the config alone, so a user who does not read the changelog only
+/// learns that the old `claude` pattern is dangerous from these two commands.
+#[test]
+fn test_old_claude_preset_is_reported_until_fixed() {
+    const WARNING: &str = "also matches 'claude --bg' sessions";
+    let commands: [&[&str]; 2] = [&["doctor"], &["start", "--foreground", "--dry-run"]];
+    let home = sandbox();
+    let config = write_config(&home, "claude");
+
+    for args in commands {
+        let output = output_within_two_seconds(&home, args);
+        assert!(output.contains(WARNING), "{args:?} is silent: {output}");
+    }
+
+    let old = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(&config, format!("require_dead_session = true\n{old}")).unwrap();
+    for args in commands {
+        let output = output_within_two_seconds(&home, args);
+        assert!(!output.contains(WARNING), "{args:?} still warns: {output}");
+    }
+}
+
+/// `config init` used to leave the file at 0644, and every later command then warned.
+#[test]
+fn test_config_init_writes_an_owner_only_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = sandbox();
+    let config = home.path().join(".config/proc-janitor/config.toml");
+    let init = || {
+        let output = pj(&home)
+            .args(["config", "init", "--force", "--preset", "claude"])
+            .output()
+            .expect("Failed to run config init");
+        assert!(output.status.success());
+        std::fs::metadata(&config).unwrap().permissions().mode() & 0o777
+    };
+
+    assert_eq!(init(), 0o600, "new file");
+    std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(init(), 0o600, "overwritten file");
+}
+
 #[test]
 fn test_daemon_foreground_dry_run() {
     // Start daemon in foreground + dry-run, kill it after 2 seconds

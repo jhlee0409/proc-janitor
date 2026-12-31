@@ -150,7 +150,7 @@ proc-janitor/
 │   ├── scanner.rs     # Orphan process detection
 │   ├── cleaner.rs     # Process termination (SIGTERM/SIGKILL)
 │   ├── kill.rs        # Shared kill logic (system PID guard, PID reuse check, polling)
-│   ├── doctor.rs      # Health checks and diagnostics (12 checks)
+│   ├── doctor.rs      # Health checks and diagnostics (13 checks)
 │   ├── config.rs      # TOML config + env var overrides + presets
 │   ├── config_template.toml  # Commented config template (embedded at compile time)
 │   ├── logger.rs      # Structured logging with rotation

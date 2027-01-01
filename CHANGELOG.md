@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.5] - 2027-01-01
+
 ### Added
 - **`doctor` and `start` warn about the old `claude` preset.** Upgrading does not rewrite
   an existing config, so one written before 0.10.4 can still kill `claude --bg` sessions

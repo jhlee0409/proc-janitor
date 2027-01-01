@@ -1140,6 +1140,60 @@ fn test_daemon_reacts_before_the_next_scan() {
     );
 }
 
+/// A daemon in the background must scan, not only be alive.
+///
+/// `start` forks, and threads do not survive a fork. A thread pool created before it
+/// left the daemon waiting forever in its first scan, while `status` said "running".
+/// Every other daemon test uses `--foreground`, which does not fork.
+#[test]
+fn test_background_daemon_scans_after_start_and_restart() {
+    let home = sandbox();
+    let marker = format!("pjbackground_{}", std::process::id());
+    write_config(&home, &marker);
+    let daemon_err = home.path().join(".proc-janitor").join("daemon.err");
+
+    Command::new("sh")
+        .arg("-c")
+        .arg(format!("sh -c 'sleep 60; : {marker}' &"))
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .expect("Failed to spawn the orphan");
+    wait_until_started(&marker, 1);
+
+    let run = |args: &[&str]| {
+        let output = pj(&home).args(args).output().expect("Failed to run");
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+    let reports_the_orphan = || {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            let log = std::fs::read_to_string(&daemon_err).unwrap_or_default();
+            if log.contains("Would clean") && log.contains(&marker) {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        false
+    };
+
+    run(&["start", "--dry-run"]);
+    let after_start = reports_the_orphan();
+    // The new daemon creates its own file, so the old one's output cannot count.
+    let _ = std::fs::remove_file(&daemon_err);
+    run(&["restart", "--dry-run"]);
+    let after_restart = reports_the_orphan();
+    let stop = run(&["stop"]);
+    kill_marker(&marker);
+
+    assert!(after_start, "no scan finished after `start`");
+    assert!(after_restart, "no scan finished after `restart`");
+    assert!(
+        stop.contains("stopped successfully"),
+        "the daemon ignored SIGTERM: {stop}"
+    );
+}
+
 /// Write a config whose only target pattern is `marker`.
 fn write_config(home: &TempDir, marker: &str) -> std::path::PathBuf {
     let cfg_dir = home.path().join(".config").join("proc-janitor");
